@@ -1,7 +1,7 @@
 /**
- * Tests for `POST /api/squawk`: one aircraft's code, always. Everything in the
- * query string, authenticated with the bare shared secret. A flight the
- * datafeed has not reached is seeded from the query and handed a code now.
+ * Tests for `POST /api/squawk`: one aircraft's code, always. Fields in the JSON
+ * body, authenticated with the bare shared secret as a Bearer token. A flight the
+ * datafeed has not reached is seeded from the body and handed a code now.
  */
 
 process.env.FEED_SOURCE = "vatsim";
@@ -23,12 +23,12 @@ const SECRET = "test-secret";
 const REAL = "LFFF_CTR";
 const STUDENT = "LFPG_TWR";
 
-/** Flight fields for a new pilot at the gate, as query parameters. */
+/** Flight fields for a new pilot at the gate, as body fields. */
 const AT_GATE = {
-  latitude: String(INSIDE.latitude),
-  longitude: String(INSIDE.longitude),
-  altitude: "300",
-  groundspeed: "0",
+  latitude: INSIDE.latitude,
+  longitude: INSIDE.longitude,
+  altitude: 300,
+  groundspeed: 0,
   flightRules: "I",
   departure: "LFPG",
   arrival: "LFBO",
@@ -58,20 +58,22 @@ async function build(ready = true) {
 type Harness = Awaited<ReturnType<typeof build>>;
 
 /**
- * A request with `Authorization: Bearer <token>`. `token: null` sends no
+ * A request with `Authorization: Bearer <token>` and `fields` as the JSON
+ * body, `controller` defaulting to a logged-on one. `token: null` sends no
  * Authorization header; `headers` are merged over the default one.
  */
 function squawk(
   h: Harness,
-  params: Record<string, string>,
-  opts: { token?: string | null; headers?: Record<string, string>; method?: "POST" | "GET"; payload?: object } = {},
+  fields: Record<string, unknown>,
+  opts: { token?: string | null; headers?: Record<string, string>; method?: "POST" | "GET"; url?: string } = {},
 ) {
   const token = opts.token === undefined ? SECRET : opts.token;
+  const method = opts.method ?? "POST";
   return h.app.inject({
-    method: opts.method ?? "POST",
-    url: `/api/squawk?${new URLSearchParams({ controller: REAL, ...params }).toString()}`,
+    method,
+    url: opts.url ?? "/api/squawk",
     headers: { ...(token === null ? {} : { authorization: `Bearer ${token}` }), ...opts.headers },
-    ...(opts.payload ? { payload: opts.payload } : {}),
+    ...(method === "POST" ? { payload: { controller: REAL, ...fields } } : {}),
   });
 }
 
@@ -99,11 +101,13 @@ describe("POST /api/squawk: authentication", () => {
   it("requires a controller even though the token does not bind to one", async () => {
     const res = await h.app.inject({
       method: "POST",
-      url: "/api/squawk?callsign=AFR1234",
+      url: "/api/squawk",
       headers: { authorization: `Bearer ${SECRET}` },
+      payload: { callsign: "AFR1234" },
     });
     assert.equal(res.statusCode, 400);
     assert.equal((await squawk(h, { callsign: "AFR1234", controller: " " })).statusCode, 400);
+    assert.equal((await squawk(h, { callsign: "AFR1234", controller: 42 })).statusCode, 400);
   });
 
   it("accepts the scheme in any case", async () => {
@@ -125,18 +129,43 @@ describe("POST /api/squawk: authentication", () => {
     assert.equal(res.statusCode, 403);
   });
 
-  it("no longer accepts the token as a query parameter", async () => {
+  it("does not accept the token in the body or the query string", async () => {
     assert.equal((await squawk(h, { callsign: "AFR1234", token: SECRET }, { token: null })).statusCode, 403);
+    const query = await squawk(h, { callsign: "AFR1234" }, { token: null, url: `/api/squawk?token=${SECRET}` });
+    assert.equal(query.statusCode, 403);
   });
 
-  it("ignores credentials sent in the body", async () => {
-    const res = await squawk(h, { callsign: "AFR1234" }, { token: null, payload: { token: SECRET } });
-    assert.equal(res.statusCode, 403);
+  it("ignores parameters sent in the query string", async () => {
+    const res = await h.app.inject({
+      method: "POST",
+      url: `/api/squawk?callsign=AFR1234&controller=${REAL}`,
+      headers: { authorization: `Bearer ${SECRET}` },
+    });
+    assert.equal(res.statusCode, 400);
   });
 
-  it("tolerates an empty body sent with a JSON content-type", async () => {
-    const res = await squawk(h, { callsign: "AFR1234" }, { headers: { "content-type": "application/json" } });
+  it("answers 400 rather than a parse error for an empty or non-object body", async () => {
+    const empty = await h.app.inject({
+      method: "POST",
+      url: "/api/squawk",
+      headers: { authorization: `Bearer ${SECRET}`, "content-type": "application/json" },
+    });
+    assert.equal(empty.statusCode, 400);
+    assert.equal(empty.json().error, "callsign and controller are required");
+
+    const array = await h.app.inject({
+      method: "POST",
+      url: "/api/squawk",
+      headers: { authorization: `Bearer ${SECRET}` },
+      payload: [{ callsign: "AFR1234", controller: REAL }],
+    });
+    assert.equal(array.statusCode, 400);
+  });
+
+  it("accepts numbers sent as numeric strings", async () => {
+    const res = await squawk(h, { callsign: "STRNUM", latitude: String(INSIDE.latitude), longitude: String(INSIDE.longitude) });
     assert.equal(res.statusCode, 200);
+    assert.match(res.body, /^030[1-4]$/);
   });
 
   it("is not served on GET", async () => {
@@ -164,7 +193,7 @@ describe("POST /api/squawk: always a squawk", () => {
     assert.equal((await squawk(h, { callsign: "AFR1234" })).body, before);
   });
 
-  it("creates a flight the datafeed has not reached, from query data", async () => {
+  it("creates a flight the datafeed has not reached, from body data", async () => {
     const res = await squawk(h, { callsign: "NEWBIE", controller: REAL, ...AT_GATE });
     assert.equal(res.statusCode, 200);
     assert.match(res.body, /^030[1-4]$/);

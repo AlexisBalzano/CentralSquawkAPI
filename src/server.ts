@@ -209,34 +209,34 @@ function registerSnapshot(app: FastifyInstance, services: Services): void {
 
 // ------------------------------------------------------------------ lookup
 
-type LookupQuery = Record<string, string | string[] | undefined>;
+type LookupBody = Record<string, unknown>;
 
-/** Query-string fields of the flight seed that are numbers, not text. */
+/** Flight fields of the seed that are numbers, not text. */
 const SEED_NUMBERS = ["latitude", "longitude", "altitude", "groundspeed"] as const;
 const SEED_TEXTS = ["flightRules", "departure", "arrival", "equipment", "route"] as const;
 
-/** A single query value; a repeated key is ambiguous and treated as absent. */
-function one(query: LookupQuery, key: string): string | undefined {
-  const value = query[key];
+/** A string field of the body, or undefined if absent or not a string. */
+function str(body: LookupBody, key: string): string | undefined {
+  const value = body[key];
   return typeof value === "string" ? value : undefined;
 }
 
 /**
- * The query string reshaped into the `flight` object parseSeed reads, or null
- * when no position was sent. Numbers arrive as text, so they are converted
- * here; a field that does not parse is dropped and parseSeed applies its own
- * default, exactly as it would for a JSON body missing that field.
+ * The body's flight fields picked out into the object parseSeed reads, or
+ * null when no position was sent. A number sent as a numeric string is
+ * accepted too; anything else unparseable is passed through for parseSeed to
+ * reject or default, exactly as it would inside `/api/assign`'s `flight`.
  */
-function seedFromQuery(query: LookupQuery): Record<string, unknown> | null {
-  if (one(query, "latitude") === undefined && one(query, "longitude") === undefined) return null;
+function seedFromBody(body: LookupBody): Record<string, unknown> | null {
+  if (body.latitude === undefined && body.longitude === undefined) return null;
   const flight: Record<string, unknown> = {};
   for (const key of SEED_NUMBERS) {
-    const raw = one(query, key)?.trim();
-    if (raw) flight[key] = Number(raw);
+    const raw = body[key];
+    if (raw === undefined || raw === null) continue;
+    flight[key] = typeof raw === "string" && raw.trim() !== "" ? Number(raw) : raw;
   }
   for (const key of SEED_TEXTS) {
-    const raw = one(query, key);
-    if (raw !== undefined) flight[key] = raw;
+    if (body[key] !== undefined) flight[key] = body[key];
   }
   return flight;
 }
@@ -250,12 +250,13 @@ function bearer(req: FastifyRequest): string | undefined {
 }
 
 /**
- * `POST /api/squawk?callsign=AFR1234&controller=LFFF_CTR[&latitude=..&longitude=..&...]`
- * with `Authorization: Bearer <secret>`.
+ * `POST /api/squawk` with `Authorization: Bearer <secret>` and a JSON body
+ * `{ callsign, controller, latitude?, longitude?, altitude?, groundspeed?,
+ *    flightRules?, departure?, arrival?, equipment?, route? }`.
  *
- * One aircraft's code, always. Parameters travel in the query string and the
- * token in the Authorization header; any body is ignored, and a `token` query
- * parameter is not accepted. Success is the bare four digits as text/plain
+ * One aircraft's code, always. Parameters travel in the JSON body and the
+ * token in the Authorization header; query parameters are ignored, and a
+ * `token` in the body is not accepted. Success is the bare four digits as text/plain
  * (`7201`), nothing else; failures keep the JSON `{ error }` of the other
  * routes. The token is the bare shared secret, not the per-callsign hash
  * `/api/assign` uses.
@@ -263,7 +264,7 @@ function bearer(req: FastifyRequest): string | undefined {
  *  - The flight already holds a code: that code, untouched.
  *  - It holds none: the server's own decision is run (Mode S included) and the
  *    new code returned. A flight the datafeed has not reached yet is seeded
- *    from the flight fields in the query, exactly like `/api/assign`'s
+ *    from the flight fields in the body, exactly like `/api/assign`'s
  *    `flight`, and the datafeed takes over the moment it carries the callsign.
  *
  * `controller` is required, even though the token does not bind to it: it is
@@ -273,9 +274,11 @@ function bearer(req: FastifyRequest): string | undefined {
  * the live pool.
  */
 function registerLookup(app: FastifyInstance, services: Services): void {
-  app.post<{ Querystring: LookupQuery }>("/api/squawk", async (req, reply) => {
-    const callsign = one(req.query, "callsign")?.trim().toUpperCase();
-    const controller = one(req.query, "controller")?.trim().toUpperCase();
+  app.post<{ Body: LookupBody }>("/api/squawk", async (req, reply) => {
+    const body: LookupBody =
+      typeof req.body === "object" && req.body !== null && !Array.isArray(req.body) ? req.body : {};
+    const callsign = str(body, "callsign")?.trim().toUpperCase();
+    const controller = str(body, "controller")?.trim().toUpperCase();
     if (!callsign || !controller) {
       return reply.code(400).send({ error: "callsign and controller are required" });
     }
@@ -299,7 +302,7 @@ function registerLookup(app: FastifyInstance, services: Services): void {
       return reply.code(REJECTION_STATUS.not_on_network!).send({ error: "not_on_network" });
     }
 
-    const flight = seedFromQuery(req.query);
+    const flight = seedFromBody(body);
     if (flight) {
       const seeded = parseSeed(callsign, flight);
       const rejection = seeded ? services.engine.seed(seeded, controller) : ("seed_malformed" as const);

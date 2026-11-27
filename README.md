@@ -61,7 +61,7 @@ completes, which takes `WARMUP_CYCLES` datafeed cycles (about 30 s by default).
 | `GET /health` | Status, navdata cycle, pool utilisation, last tick |
 | `GET /logs` | Plain-text decision log, including why 1000 was refused |
 | `GET /api/squawks` | The snapshot, gzipped |
-| `POST /api/squawk` | One aircraft's code, always; creates the flight from query data if needed |
+| `POST /api/squawk` | One aircraft's code, always; creates the flight from body data if needed |
 | `POST /api/assign` | Manual set-code or force-reassign |
 | `POST /api/config-webhook` | HMAC-verified config reload |
 
@@ -69,9 +69,9 @@ completes, which takes `WARMUP_CYCLES` datafeed cycles (about 30 s by default).
 // GET /api/squawks
 { "AFR1234": { "ssr": "7201", "dupe": false } }
 
-// POST /api/squawk?callsign=AFR1234&controller=LFFF_CTR&latitude=49.01&longitude=2.55&departure=LFPG&arrival=LFBO
-//   Authorization: Bearer <AUTH_SECRET>
+// POST /api/squawk   Authorization: Bearer <AUTH_SECRET>
 //   flight fields are only needed when the datafeed does not carry the callsign yet
+{ "callsign": "AFR1234", "controller": "LFFF_CTR", "latitude": 49.01, "longitude": 2.55, "departure": "LFPG", "arrival": "LFBO" }
 7201   // text/plain, just the code; errors stay JSON { "error": "..." }
 
 // POST /api/assign  -- omit "code" to force a reassignment instead
