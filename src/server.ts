@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 
 import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
 
-import { verifyGithubSignature, verifyToken } from "./auth.js";
+import { verifyBareToken, verifyGithubSignature, verifyToken } from "./auth.js";
 import type { ConfigSnapshot } from "./config/loader.js";
 import type { Engine, TickStats } from "./engine/engine.js";
 import { env } from "./env.js";
@@ -69,6 +69,12 @@ export function buildServer(services: Services): FastifyInstance {
     { parseAs: "buffer" },
     (req, body, done) => {
       (req as RawRequest).rawBody = body as Buffer;
+      // A query-string route like /api/squawk may arrive with a JSON
+      // content-type and nothing after it; that is no body, not a bad one.
+      if ((body as Buffer).length === 0) {
+        done(null, undefined);
+        return;
+      }
       try {
         done(null, JSON.parse((body as Buffer).toString("utf8")) as unknown);
       } catch (err) {
@@ -80,6 +86,7 @@ export function buildServer(services: Services): FastifyInstance {
   registerHealth(app, services);
   registerLogs(app, services);
   registerSnapshot(app, services);
+  registerLookup(app, services);
   registerManual(app, services);
   registerNetwork(app, services);
   registerFeed(app, services);
@@ -197,6 +204,109 @@ function registerSnapshot(app: FastifyInstance, services: Services): void {
         .send(services.engine.snapshotGzip);
     }
     return reply.send(services.engine.snapshotJson);
+  });
+}
+
+// ------------------------------------------------------------------ lookup
+
+type LookupQuery = Record<string, string | string[] | undefined>;
+
+/** Query-string fields of the flight seed that are numbers, not text. */
+const SEED_NUMBERS = ["latitude", "longitude", "altitude", "groundspeed"] as const;
+const SEED_TEXTS = ["flightRules", "departure", "arrival", "equipment", "route"] as const;
+
+/** A single query value; a repeated key is ambiguous and treated as absent. */
+function one(query: LookupQuery, key: string): string | undefined {
+  const value = query[key];
+  return typeof value === "string" ? value : undefined;
+}
+
+/**
+ * The query string reshaped into the `flight` object parseSeed reads, or null
+ * when no position was sent. Numbers arrive as text, so they are converted
+ * here; a field that does not parse is dropped and parseSeed applies its own
+ * default, exactly as it would for a JSON body missing that field.
+ */
+function seedFromQuery(query: LookupQuery): Record<string, unknown> | null {
+  if (one(query, "latitude") === undefined && one(query, "longitude") === undefined) return null;
+  const flight: Record<string, unknown> = {};
+  for (const key of SEED_NUMBERS) {
+    const raw = one(query, key)?.trim();
+    if (raw) flight[key] = Number(raw);
+  }
+  for (const key of SEED_TEXTS) {
+    const raw = one(query, key);
+    if (raw !== undefined) flight[key] = raw;
+  }
+  return flight;
+}
+
+/**
+ * `POST /api/squawk?callsign=AFR1234&controller=LFFF_CTR&token=<secret>[&latitude=..&longitude=..&...]`
+ *
+ * One aircraft's code, always. Everything travels in the query string; any
+ * body is ignored. Success is the bare four digits as text/plain (`7201`),
+ * nothing else; failures keep the JSON `{ error }` of the other routes. The token is the bare shared secret, not the per-callsign
+ * hash `/api/assign` uses.
+ *
+ *  - The flight already holds a code: that code, untouched.
+ *  - It holds none: the server's own decision is run (Mode S included) and the
+ *    new code returned. A flight the datafeed has not reached yet is seeded
+ *    from the flight fields in the query, exactly like `/api/assign`'s
+ *    `flight`, and the datafeed takes over the moment it carries the callsign.
+ *
+ * `controller` is required, even though the token does not bind to it: it is
+ * logged, it keys the per-controller seed cap, and the live server refuses to
+ * write into the map for a controller not logged on to the network -- the
+ * same gate as `/api/assign`, and the one that keeps sweatbox traffic out of
+ * the live pool.
+ */
+function registerLookup(app: FastifyInstance, services: Services): void {
+  app.post<{ Querystring: LookupQuery }>("/api/squawk", async (req, reply) => {
+    const callsign = one(req.query, "callsign")?.trim().toUpperCase();
+    const controller = one(req.query, "controller")?.trim().toUpperCase();
+    if (!callsign || !controller) {
+      return reply.code(400).send({ error: "callsign and controller are required" });
+    }
+    if (!verifyBareToken(env.authSecret, one(req.query, "token"))) {
+      logbook.record("manual", `${by(controller)}  ${callsign}  -> REFUSED  bad token`);
+      return reply.code(403).send({ error: "not_authorised" });
+    }
+    if (!services.engine.isReady) {
+      return reply.code(503).send({ error: "warming up" });
+    }
+    reply.header("cache-control", "no-store");
+
+    const known = services.engine.lookup(callsign);
+    if (known) {
+      return reply.type("text/plain; charset=utf-8").send(known.ssr);
+    }
+
+    // From here the request writes into the map, so the network gate applies.
+    if (env.feedSource === "vatsim" && services.engine.isControllerOnline(controller) === false) {
+      logbook.record("manual", `${by(controller)}  ${callsign}  -> REFUSED  not logged on to this network`);
+      return reply.code(REJECTION_STATUS.not_on_network!).send({ error: "not_on_network" });
+    }
+
+    const flight = seedFromQuery(req.query);
+    if (flight) {
+      const seeded = parseSeed(callsign, flight);
+      const rejection = seeded ? services.engine.seed(seeded, controller) : ("seed_malformed" as const);
+      if (rejection) {
+        logbook.record("manual", `${by(controller)}  ${callsign}  -> REJECTED  ${rejection}`);
+        return reply.code(REJECTION_STATUS[rejection] ?? 400).send({ error: rejection });
+      }
+    }
+
+    const result = services.engine.forceReassign(callsign, controller);
+    if (typeof result === "string") {
+      if (result === "unknown_callsign") {
+        logbook.record("manual", `${by(controller)}  ${callsign}  -> REJECTED  unknown, no flight data sent`);
+      }
+      return reply.code(REJECTION_STATUS[result] ?? 400).send({ error: result });
+    }
+    req.log.info({ callsign, controller, code: result.ssr, seeded: flight !== null }, "squawk issued");
+    return reply.type("text/plain; charset=utf-8").send(result.ssr);
   });
 }
 

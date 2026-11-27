@@ -423,6 +423,7 @@ bind-mounted working tree would discard uncommitted work.
 | `GET /health` | Status, navdata cycle, pool utilisation, last tick stats |
 | `GET /logs` | Plain-text decision log. `?q=` filters, `?lines=` limits |
 | `GET /api/squawks` | The snapshot. gzip. `503` until the first sweep completes |
+| `POST /api/squawk` | One aircraft's code, always. Success body is the bare four digits (`text/plain`, e.g. `7201`); errors are JSON `{ error }`. Query string only, body ignored; `token` is the **bare** `AUTH_SECRET`. A flight holding no code is assigned one; one the datafeed has not reached is seeded from `latitude`/`longitude`/`altitude`/`groundspeed`/`flightRules`/`departure`/`arrival`/`equipment`/`route`, and the datafeed takes over when it appears. `controller` is required: it is logged, keys the per-controller seed cap, and is subject to the network gate before anything is created |
 | `POST /api/assign` | Manual set-code or force-reassign, answered synchronously. Optional `flight` seeds a callsign the datafeed has not reached |
 | `GET /api/network` | Whether a controller callsign is logged on to this network. Unauthenticated |
 | `POST /api/feed` | One client's picture of a simulator session, merged with every other client's. **Only registered when `FEED_SOURCE=push`** |

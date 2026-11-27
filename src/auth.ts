@@ -27,6 +27,20 @@ export function verifyToken(
   return timingSafeEqual(expected, actual);
 }
 
+/**
+ * The shared secret itself, presented as-is with no callsign binding. Used by
+ * `/api/squawk`, whose callers have no controller identity to hash in.
+ */
+export function verifyBareToken(secret: string, presented: string | undefined): boolean {
+  if (!secret) return true; // unset secret disables verification, for local dev
+  if (!presented) return false;
+  const expected = createHash("sha256").update(secret).digest();
+  const actual = createHash("sha256").update(presented.trim()).digest();
+  // Hashing both sides first gives equal lengths, so the comparison leaks
+  // neither the secret's contents nor its length.
+  return timingSafeEqual(expected, actual);
+}
+
 /** GitHub webhook signature: `sha256=<hex hmac of the raw body>`. */
 export function verifyGithubSignature(
   secret: string,

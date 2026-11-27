@@ -23,6 +23,7 @@ import type {
   ManualResult,
   Observation,
   Snapshot,
+  SnapshotEntry,
   Squawk,
 } from "../domain/types.js";
 import {
@@ -196,6 +197,19 @@ export class Engine {
 
   all(): Assignment[] {
     return [...this.assignments.values()];
+  }
+
+  /**
+   * One flight's entry, exactly as the snapshot would serve it, or null when
+   * the callsign holds no code. DUPE is judged the same way rebuildSnapshot
+   * judges it, so the two can never disagree.
+   */
+  lookup(callsign: string): SnapshotEntry | null {
+    const assignment = this.assignments.get(callsign.trim().toUpperCase());
+    if (!assignment) return null;
+    const holders = this.squawkedBy.get(assignment.code);
+    const dupe = holders !== undefined && holders.some((c) => c !== assignment.callsign);
+    return { ssr: assignment.code, dupe };
   }
 
   get routeCacheStats(): { size: number; hits: number; misses: number } {
