@@ -69,7 +69,8 @@ completes, which takes `WARMUP_CYCLES` datafeed cycles (about 30 s by default).
 // GET /api/squawks
 { "AFR1234": { "ssr": "7201", "dupe": false } }
 
-// POST /api/squawk?callsign=AFR1234&controller=LFFF_CTR&token=<AUTH_SECRET>&latitude=49.01&longitude=2.55&departure=LFPG&arrival=LFBO
+// POST /api/squawk?callsign=AFR1234&controller=LFFF_CTR&latitude=49.01&longitude=2.55&departure=LFPG&arrival=LFBO
+//   Authorization: Bearer <AUTH_SECRET>
 //   flight fields are only needed when the datafeed does not carry the callsign yet
 7201   // text/plain, just the code; errors stay JSON { "error": "..." }
 

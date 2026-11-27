@@ -57,11 +57,21 @@ async function build(ready = true) {
 
 type Harness = Awaited<ReturnType<typeof build>>;
 
-function squawk(h: Harness, params: Record<string, string>, extra: object = {}) {
+/**
+ * A request with `Authorization: Bearer <token>`. `token: null` sends no
+ * Authorization header; `headers` are merged over the default one.
+ */
+function squawk(
+  h: Harness,
+  params: Record<string, string>,
+  opts: { token?: string | null; headers?: Record<string, string>; method?: "POST" | "GET"; payload?: object } = {},
+) {
+  const token = opts.token === undefined ? SECRET : opts.token;
   return h.app.inject({
-    method: "POST",
-    url: `/api/squawk?${new URLSearchParams({ token: SECRET, controller: REAL, ...params }).toString()}`,
-    ...extra,
+    method: opts.method ?? "POST",
+    url: `/api/squawk?${new URLSearchParams({ controller: REAL, ...params }).toString()}`,
+    headers: { ...(token === null ? {} : { authorization: `Bearer ${token}` }), ...opts.headers },
+    ...(opts.payload ? { payload: opts.payload } : {}),
   });
 }
 
@@ -87,29 +97,40 @@ describe("POST /api/squawk: authentication", () => {
   });
 
   it("requires a controller even though the token does not bind to one", async () => {
-    const res = await h.app.inject({ method: "POST", url: `/api/squawk?callsign=AFR1234&token=${SECRET}` });
+    const res = await h.app.inject({
+      method: "POST",
+      url: "/api/squawk?callsign=AFR1234",
+      headers: { authorization: `Bearer ${SECRET}` },
+    });
     assert.equal(res.statusCode, 400);
-    const blank = await h.app.inject({ method: "POST", url: `/api/squawk?callsign=AFR1234&controller=%20&token=${SECRET}` });
-    assert.equal(blank.statusCode, 400);
+    assert.equal((await squawk(h, { callsign: "AFR1234", controller: " " })).statusCode, 400);
+  });
+
+  it("accepts the scheme in any case", async () => {
+    const res = await squawk(h, { callsign: "AFR1234" }, { token: null, headers: { authorization: `bearer ${SECRET}` } });
+    assert.equal(res.statusCode, 200);
   });
 
   it("refuses the per-callsign hash /api/assign uses", async () => {
-    const res = await squawk(h, { callsign: "AFR1234", controller: REAL, token: expectedToken(SECRET, REAL) });
-    assert.equal(res.statusCode, 403);
+    assert.equal((await squawk(h, { callsign: "AFR1234" }, { token: expectedToken(SECRET, REAL) })).statusCode, 403);
   });
 
   it("refuses a wrong or missing token", async () => {
-    assert.equal((await squawk(h, { callsign: "AFR1234", token: "nope" })).statusCode, 403);
-    const missing = await h.app.inject({ method: "POST", url: `/api/squawk?callsign=AFR1234&controller=${REAL}` });
-    assert.equal(missing.statusCode, 403);
+    assert.equal((await squawk(h, { callsign: "AFR1234" }, { token: "nope" })).statusCode, 403);
+    assert.equal((await squawk(h, { callsign: "AFR1234" }, { token: null })).statusCode, 403);
+  });
+
+  it("refuses the secret without the Bearer scheme", async () => {
+    const res = await squawk(h, { callsign: "AFR1234" }, { token: null, headers: { authorization: SECRET } });
+    assert.equal(res.statusCode, 403);
+  });
+
+  it("no longer accepts the token as a query parameter", async () => {
+    assert.equal((await squawk(h, { callsign: "AFR1234", token: SECRET }, { token: null })).statusCode, 403);
   });
 
   it("ignores credentials sent in the body", async () => {
-    const res = await h.app.inject({
-      method: "POST",
-      url: `/api/squawk?callsign=AFR1234&controller=${REAL}`,
-      payload: { token: SECRET },
-    });
+    const res = await squawk(h, { callsign: "AFR1234" }, { token: null, payload: { token: SECRET } });
     assert.equal(res.statusCode, 403);
   });
 
@@ -119,8 +140,7 @@ describe("POST /api/squawk: authentication", () => {
   });
 
   it("is not served on GET", async () => {
-    const res = await h.app.inject({ method: "GET", url: `/api/squawk?callsign=AFR1234&controller=${REAL}&token=${SECRET}` });
-    assert.equal(res.statusCode, 404);
+    assert.equal((await squawk(h, { callsign: "AFR1234" }, { method: "GET" })).statusCode, 404);
   });
 
   it("answers 503 while warming up", async () => {

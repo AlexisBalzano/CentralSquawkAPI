@@ -241,13 +241,24 @@ function seedFromQuery(query: LookupQuery): Record<string, unknown> | null {
   return flight;
 }
 
+/** The token of an `Authorization: Bearer <token>` header, or undefined. */
+function bearer(req: FastifyRequest): string | undefined {
+  const header = req.headers.authorization;
+  if (typeof header !== "string") return undefined;
+  const match = /^Bearer\s+(\S+)\s*$/i.exec(header);
+  return match?.[1];
+}
+
 /**
- * `POST /api/squawk?callsign=AFR1234&controller=LFFF_CTR&token=<secret>[&latitude=..&longitude=..&...]`
+ * `POST /api/squawk?callsign=AFR1234&controller=LFFF_CTR[&latitude=..&longitude=..&...]`
+ * with `Authorization: Bearer <secret>`.
  *
- * One aircraft's code, always. Everything travels in the query string; any
- * body is ignored. Success is the bare four digits as text/plain (`7201`),
- * nothing else; failures keep the JSON `{ error }` of the other routes. The token is the bare shared secret, not the per-callsign
- * hash `/api/assign` uses.
+ * One aircraft's code, always. Parameters travel in the query string and the
+ * token in the Authorization header; any body is ignored, and a `token` query
+ * parameter is not accepted. Success is the bare four digits as text/plain
+ * (`7201`), nothing else; failures keep the JSON `{ error }` of the other
+ * routes. The token is the bare shared secret, not the per-callsign hash
+ * `/api/assign` uses.
  *
  *  - The flight already holds a code: that code, untouched.
  *  - It holds none: the server's own decision is run (Mode S included) and the
@@ -268,7 +279,7 @@ function registerLookup(app: FastifyInstance, services: Services): void {
     if (!callsign || !controller) {
       return reply.code(400).send({ error: "callsign and controller are required" });
     }
-    if (!verifyBareToken(env.authSecret, one(req.query, "token"))) {
+    if (!verifyBareToken(env.authSecret, bearer(req))) {
       logbook.record("manual", `${by(controller)}  ${callsign}  -> REFUSED  bad token`);
       return reply.code(403).send({ error: "not_authorised" });
     }
